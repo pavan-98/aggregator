@@ -27,6 +27,8 @@ Cities: Hyderabad, Visakhapatnam, Vijayawada, Guntur, Warangal, Tirupati, Nellor
 
 **Live button:** news is refreshed on a schedule (every 15 min by day). **Live** fetches the newest headlines straight from Google News on your phone, right now.
 
+**Foldables and tablets:** unfold the phone and the app switches to a side rail with two columns, keeping the story you were reading (or the numbers you were typing) on screen.
+
 **Works offline:** the last downloaded news and rates stay readable without a connection.
 
 ## Install on your phone
@@ -59,6 +61,7 @@ python3 -m http.server 8080 -d _site         # open http://localhost:8080
 node scripts/fetch-gold.mjs --backfill 365   # (re)fill a year of spot-price history
 node scripts/make-icons.cjs                  # regenerate PNG app icons (needs Playwright)
 node scripts/make-screens.cjs                # regenerate the install-dialog screenshots and link-preview image
+node scripts/check-foldables.cjs              # check every view at folded, unfolded and desktop sizes (needs Playwright)
 ```
 
 There are no dependencies: plain Node scripts and plain browser JavaScript. There is no `npm install` and no bundler.

@@ -335,7 +335,7 @@ function createFeed(root) {
   const filterEl = root.querySelector('input[type=search]');
   const liveBtn = root.querySelector('.btn-live');
   const moreBtn = root.querySelector('.btn-more');
-  const st = { topic: null, items: [], updated: 0, limit: 40, req: 0, done: 0, pending: null };
+  const st = { topic: null, items: [], updated: 0, limit: 40, req: 0, done: 0, pending: null, wide: false };
 
   function render() {
     root.querySelector('.empty')?.remove();
@@ -353,7 +353,9 @@ function createFeed(root) {
       return;
     }
     // Desktop shows the first card as a large lead: pick a recent story with a real headline.
-    if (isWide() && !q) {
+    // The order never changes under someone who is scrolled into the list (e.g. unfolding a phone).
+    if (!readingBelowTop()) st.wide = isWide();
+    if (st.wide && !q) {
       const lead = items.slice(0, 8).findIndex((i) => i.d && i.t.length >= 40);
       const pick = lead > 0 ? lead : lead === 0 ? 0 : items.slice(0, 8).findIndex((i) => i.t.length >= 45);
       if (pick > 0) items.unshift(...items.splice(pick, 1));
@@ -374,6 +376,8 @@ function createFeed(root) {
   const pill = h('button', { type: 'button', class: 'new-pill', hidden: true, onclick: () => { applyPending(); root.scrollIntoView({ behavior: 'smooth', block: 'start' }); } });
   root.append(pill);
   const readingBelowTop = () => !root.closest('.view')?.hidden && listEl.getBoundingClientRect().top < 0;
+  // The window changed size: only the lead story depends on it.
+  const relayout = () => { if (st.items.length && st.wide !== isWide() && !readingBelowTop()) render(); };
   function applyPending() {
     if (!st.pending) return;
     st.items = st.pending;
@@ -415,7 +419,7 @@ function createFeed(root) {
     if (!topic) return;
     const changed = (st.topic?.file || st.topic?.id) !== (topic.file || topic.id);
     st.topic = topic;
-    if (changed) { st.items = []; st.pending = null; pill.hidden = true; st.limit = 40; st.done = 0; if (filterEl) filterEl.value = ''; }
+    if (changed) { st.wide = isWide(); st.items = []; st.pending = null; pill.hidden = true; st.limit = 40; st.done = 0; if (filterEl) filterEl.value = ''; }
     const my = ++st.req;
     const langs = newsLangs();
     const readSnapshot = async (lang) => {
@@ -478,7 +482,7 @@ function createFeed(root) {
   moreBtn.addEventListener('click', () => { st.limit += 40; render(); });
   let ft;
   filterEl?.addEventListener('input', () => { clearTimeout(ft); ft = setTimeout(render, 120); });
-  return { load, render, st, syncLive };
+  return { load, render, relayout, st, syncLive };
 }
 
 let homeFeed;
@@ -492,7 +496,7 @@ function updateTopbarTime() {
 // ================================================================== router / views
 const VIEWS = ['home', 'news', 'gold', 'settings'];
 let view = 'home';
-const isWide = () => window.matchMedia('(min-width: 900px)').matches;
+const isWide = () => window.matchMedia('(min-width: 1024px)').matches; // desktop layout, as in styles.css
 
 function parseHash() {
   const raw = decodeURIComponent(location.hash.replace(/^#\/?/, ''));
@@ -523,11 +527,14 @@ function route() {
   view = v;
   document.querySelectorAll('.view').forEach((s) => (s.hidden = s.dataset.view !== v));
   renderNav();
-  const titles = { home: t('appTitle'), news: t('navNews'), gold: t('goldRate'), settings: t('navSettings') };
-  $('#appbar-title').textContent = isWide() ? t('appTitle') : titles[v];
+  renderAppbarTitle();
   renderView(v);
   if (changed) window.scrollTo(0, 0);
   pollSpot();
+}
+function renderAppbarTitle() {
+  const titles = { home: t('appTitle'), news: t('navNews'), gold: t('goldRate'), settings: t('navSettings') };
+  $('#appbar-title').textContent = isWide() ? t('appTitle') : titles[view];
 }
 // Desktop page header: greeting/date on Home, a title on the other views (hidden on phones).
 function renderPageHead() {
@@ -699,17 +706,29 @@ function goldSeries(city, karatKey, range = state.range) {
   return pts;
 }
 
-// Desktop Home: 30-day 22K sparkline next to today's rates.
+// Draws a chart once its box has a size, and again whenever that size changes
+// (rotating, folding or unfolding the phone, resizing the window).
+function drawChart(box, pts) {
+  let size = '';
+  new ResizeObserver(() => {
+    const now = `${box.clientWidth}x${box.clientHeight}`;
+    if (!box.clientWidth || now === size) return;
+    size = now;
+    renderChart(box, pts, { fmtV: (v) => inr(v), fmtVShort: (v) => `₹${shortInr(v)}`, fmtD: fmtDate, estLabel: t('estimated') });
+  }).observe(box);
+}
+
+// Home on wider screens: 30-day 22K sparkline with today's rates (styles.css hides it on phones).
 function homeTrendCard() {
   const city = goldCity();
-  if (!isWide() || !city) return null;
+  if (!city) return null;
   const pts = goldSeries(city, 'k22', 30);
   if (pts.length < 2) return null;
   const first = pts[0].v;
   const last = pts.at(-1).v;
   const pct = ((last - first) / first) * 100;
   const box = h('div', { class: 'chart chart-sm' });
-  requestAnimationFrame(() => renderChart(box, pts, { fmtV: (v) => inr(v), fmtVShort: (v) => `₹${shortInr(v)}`, fmtD: fmtDate, estLabel: t('estimated') }));
+  drawChart(box, pts);
   return h('a', { class: 'card trend-card', href: '#/gold' },
     h('div', { class: 'card-head' },
       h('h3', { class: 'card-title', text: `${t('trend')} · 22K` }),
@@ -779,7 +798,7 @@ function renderGoldPage() {
   const c = state.calc;
   const updCalc = () => {
     const row = KARATS.find((r) => `k${r.k}` === c.k) || KARATS[2];
-    const rate = karatVal(city, row) || 0;
+    const rate = karatVal(goldCity(), row) || 0;
     const gv = rate * (Number(c.w) || 0);
     const mk = (gv * (Number(c.m) || 0)) / 100;
     const gst = (gv + mk) * 0.03;
@@ -790,7 +809,7 @@ function renderGoldPage() {
       h('div', { class: 'total' }, h('span', { text: t('total') }), h('span', { text: inr(gv + mk + gst) })));
     save();
   };
-  const calcCard = h('div', { class: 'card' },
+  const calcCard = h('div', { class: 'card calc-card' },
     h('div', { class: 'card-head' }, h('h3', { class: 'card-title', text: t('calculator') })),
     h('div', { class: 'calc' },
       h('div', { class: 'calc-in' },
@@ -801,6 +820,7 @@ function renderGoldPage() {
       calcOut,
       h('small', { text: t('calcDisclaimer') })));
   updCalc();
+  calcCard.update = updCalc;
 
   // silver
   const sv = city.silver;
@@ -857,15 +877,18 @@ function renderGoldPage() {
       .flatMap(([n, u], i) => [i ? ', ' : '', h('a', { href: u, target: '_blank', rel: 'noopener', text: n })]),
     ` · ${t('updated')} ${rel(gold.updated)}`);
 
-  root.replaceChildren(h('div', { class: 'gold-page' },
-    h('div', { class: 'gold-col' }, hero, allK, trend, calcCard),
-    h('div', { class: 'gold-col' }, silverCard, ibCard, spotCard, others, sources)));
-
-  if (pts.length > 1 && state.goldView !== 'table') {
-    requestAnimationFrame(() => renderChart(chartBox, pts, {
-      fmtV: (v) => inr(v), fmtVShort: (v) => `₹${shortInr(v)}`, fmtD: fmtDate, estLabel: t('estimated'),
-    }));
+  const more = h('div', { class: 'gold-col' }, silverCard, ibCard, spotCard, others, sources);
+  const typing = root.querySelector('.calc-card');
+  if (typing?.contains(document.activeElement)) {
+    // Price updates refresh everything around the calculator, so the keyboard stays open.
+    const [col, oldMore] = typing.closest('.gold-page').children;
+    [hero, allK, trend].forEach((card, i) => col.children[i].replaceWith(card));
+    oldMore.replaceWith(more);
+    typing.update();
+  } else {
+    root.replaceChildren(h('div', { class: 'gold-page' }, h('div', { class: 'gold-col' }, hero, allK, trend, calcCard), more));
   }
+  if (pts.length > 1 && state.goldView !== 'table') drawChart(chartBox, pts);
 }
 
 const OZ = 31.1034768;
@@ -1306,6 +1329,53 @@ function setupSwipe() {
   }, { passive: true });
 }
 
+// Folding, unfolding or rotating reflows the page without rebuilding it. Keep the story (or card)
+// being read at the top of the screen, and whatever is being typed in on screen.
+function setupResize() {
+  let anchor = null; // { el, top }: first item in view, and where it was
+  let lastW = window.innerWidth;
+  let settling = 0;
+  let raf = 0;
+  const topInset = () => { // height covered by the bars stuck to the top
+    const bar = $('.appbar').getBoundingClientRect();
+    const topics = $('.topics');
+    return (bar.height < window.innerHeight / 2 ? bar.bottom : 0)
+      + (view === 'news' && getComputedStyle(topics).flexDirection === 'row' ? topics.offsetHeight : 0);
+  };
+  const remember = () => {
+    raf = 0;
+    if (settling || window.innerWidth !== lastW) return;
+    if (window.scrollY < 8) { anchor = null; return; }
+    const inset = topInset();
+    const el = [...document.querySelectorAll('.view:not([hidden]) :is(.story, .gold-col > .card, .settings > .card)')]
+      .find((x) => x.getBoundingClientRect().bottom > inset + 24);
+    anchor = el ? { el, top: el.getBoundingClientRect().top - inset } : null;
+  };
+  const restore = () => {
+    const typing = document.activeElement;
+    if (typing?.matches('main :is(input, select)')) { typing.scrollIntoView({ block: 'center' }); return; }
+    if (!anchor?.el.isConnected) return;
+    window.scrollBy({ top: anchor.el.getBoundingClientRect().top - topInset() - Math.max(anchor.top, 8), behavior: 'instant' });
+  };
+  let still = 0;
+  window.addEventListener('scroll', () => {
+    raf ||= requestAnimationFrame(remember);
+    clearTimeout(still); // stories get their real height once on screen, so look again when it stops
+    still = setTimeout(remember, 120);
+  }, { passive: true });
+  window.addEventListener('resize', () => {
+    if (window.innerWidth === lastW && !settling) return; // ignore mobile URL-bar height changes
+    lastW = window.innerWidth;
+    renderAppbarTitle();
+    feeds.forEach((f) => f.relayout());
+    chipsActive = ''; // bring the active topic back into view
+    if (view === 'news') renderTopicChips();
+    restore();
+    clearTimeout(settling);
+    settling = setTimeout(() => { restore(); settling = setTimeout(() => { settling = 0; }, 100); }, 200);
+  });
+}
+
 function wire() {
   document.querySelectorAll('.seg-btn[data-lang]').forEach((b) => b.addEventListener('click', () => setLang(b.dataset.lang)));
   $('#btn-refresh').addEventListener('click', () => { sessionStorage.clear(); refreshAll(); });
@@ -1335,14 +1405,7 @@ function wire() {
   window.addEventListener('pageshow', (e) => { if (e.persisted) resumeLive(); });
   window.addEventListener('online', resumeLive);
   setInterval(pollSpot, 60e3);
-  let rt;
-  let lastW = window.innerWidth;
-  window.addEventListener('resize', () => {
-    if (window.innerWidth === lastW) return; // ignore mobile URL-bar height changes
-    lastW = window.innerWidth;
-    clearTimeout(rt);
-    rt = setTimeout(route, 200);
-  });
+  setupResize();
   matchMedia('(prefers-color-scheme: dark)').addEventListener?.('change', applyTheme);
   setupPullToRefresh();
   setupSwipe();
